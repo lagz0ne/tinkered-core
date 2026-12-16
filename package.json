@@ -1,0 +1,20 @@
+{
+  "name": "tinkered-core-repo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --dir packages/core build",
+    "test": "pnpm --dir packages/core test",
+    "test:dist": "pnpm --dir packages/core test:dist"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.4.1",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}
