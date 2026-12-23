@@ -1032,21 +1032,33 @@ items.delete({ project, id });
 - A key that is no string and no object raises `InvalidKey` with
   `field: ""`.
 
-Members that arrive together go in one `batch` (ADR 0207).
+Members that arrive together go in one `setMany` (ADR 0211).
+It is one write: the cell is copied once, not once a member.
+
+```ts
+items.setMany(page);
+```
+
+- The last of a repeated key wins. A new key goes to the end.
+- A member that `eq` finds equal keeps the old one.
+- A member that fails `parse` or its key throws, and no
+  member is written.
+- `set` stays the way to write one member.
+
+Writes of more than one kind go in one `batch` (ADR 0207).
 Its readers hear once, when the work ends:
 
 ```ts
 batch(() => {
   for (const gone of shown) items.delete(gone);
-  for (const row of page) items.set(row);
+  items.setMany(page);
 });
 ```
 
 - A read inside the work sees each write made before it.
 - Each reader of a part hears once, and a keyed resource
   that reads it builds once.
-- `set` stays the one way to change a member: there is
-  no `setMany` (ADR 0158).
+- Each `delete` still copies the cell once.
 
 On a `remoteData` board, a keyed cell is served by part: the first reader
 of a part asks for it, and the guard runs at each ask. `board.invalidate`
@@ -1727,6 +1739,9 @@ Titles that name no user-facing guarantee (type checks, budgets, past-bug regres
 - Get on a rejected build returns its rejection.
 - Concurrent resolves share one tracked build.
 - A release waits for every borrower, not just the first done.
+- A release ends what it dropped one at a time, latest first. A close waits for the last of those
+  ends.
+- A run holds a resource it reads through a slot tag, also an `optional` or an `all` one.
 - A build that releases itself still rebuilds on the next resolve.
 
 ### Operations

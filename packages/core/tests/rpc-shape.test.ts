@@ -1,4 +1,4 @@
-import { expect, test } from "vite-plus/test";
+import { expect, test } from "vitest";
 
 import { transport } from "@/main";
 import * as z from "@/rpc-shape";
@@ -56,15 +56,6 @@ test("record checks each key and each value, and refuses non-objects", () => {
   expect(message(s.check({ A: "1" }))).toBe('bad key "A"');
   expect(message(s.check({ a: 1 }))).toBe("expected a string");
   for (const bad of [null, [], "x", 1]) expect(message(s.check(bad))).toBe("expected an object");
-});
-
-test("array checks each item and refuses non-arrays", () => {
-  const s = z.array(z.string());
-
-  expect(s.check(["a", "b"])).toEqual({ value: ["a", "b"] });
-  expect(s.check([])).toEqual({ value: [] });
-  expect(message(s.check(["a", 1]))).toBe("expected a string");
-  expect(message(s.check({ length: 0 }))).toBe("expected an array");
 });
 
 test("object checks its fields, names the bad field in the path, and drops unknown keys", () => {

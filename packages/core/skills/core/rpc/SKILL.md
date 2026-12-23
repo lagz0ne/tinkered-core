@@ -14,7 +14,7 @@ metadata:
     on the client with remote data.
   type: sub-skill
   library: '@tinkered/core'
-  library_version: '0.49.0'
+  library_version: '0.51.0'
 requires:
   - core
   - capsule
@@ -176,7 +176,7 @@ const list = useData(
 - `board.invalidate` marks a part dirty, so its
   readers ask again.
 - `sea.board({ read, refetchInterval: { waves:
-30_000 } })` makes each part in use ask again
+  30_000 } })` makes each part in use ask again
   every 30 s. With none, it never asks by time.
 - `sea.board({ read, initial })` starts the
   cells with values the page got in its HTML

@@ -6,12 +6,16 @@ catalogMode: prefer
 catalog:
   zod: ^4.0.0
   "@stryker-mutator/core": ^10.0.0
-  "@stryker-mutator/vitest-runner": ^10.0.0
-  typescript: ^7.0.2
+  "@hughescr/stryker-bun-runner": 1.6.0
+  typescript: ~7.1.2
+  tsdown: 0.23.0
+  rolldown: 1.2.11
+  rolldown-plugin-dts: 0.30.5
   vite: npm:@voidzero-dev/vite-plus-core@1.0.0
-  vite-plus: 1.0.0
   vitest: 5.0.1
 overrides:
+  rolldown@*: "catalog:"
+  rolldown-plugin-dts@*: "catalog:"
   vite@*: "catalog:"
   vitest@*: "catalog:"
   "@voidzero-dev/vite-plus-core>typescript": "catalog:"

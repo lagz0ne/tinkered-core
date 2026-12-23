@@ -1,6 +1,6 @@
 {
   "name": "@tinkered/core",
-  "version": "0.49.0",
+  "version": "0.51.0",
   "description": "Tinkered core: a small, fast reactive/graph dependency engine.",
   "keywords": [
     "tanstack-intent"
@@ -34,23 +34,24 @@
     "access": "public"
   },
   "scripts": {
-    "build": "vp pack",
-    "fields": "CORE_PRIVATE_FIELDS=write vp pack && vp pack",
-    "dev": "vp pack --watch",
-    "test": "vp test",
-    "test:dist": "vp pack && vp test --config vite.dist.config.ts",
+    "build": "tsdown",
+    "fields": "CORE_PRIVATE_FIELDS=write tsdown && tsdown",
+    "dev": "tsdown --watch",
+    "test": "bun test ./tests",
+    "test:dist": "tsdown && vitest run --config vitest.dist.config.ts",
     "mutate": "stryker run",
-    "check": "vp check",
-    "prepublishOnly": "vp run build"
+    "check": "bun fmt --no-script --check . && bun lint --no-script --type-aware --type-check .",
+    "prepublishOnly": "pnpm run build"
   },
   "devDependencies": {
+    "@hughescr/stryker-bun-runner": "catalog:",
     "@stryker-mutator/core": "catalog:",
-    "@stryker-mutator/vitest-runner": "catalog:",
     "@types/node": "^26.1.1",
     "bumpp": "^11.1.0",
-    "typescript": "^7.0.2",
+    "rolldown": "catalog:",
+    "tsdown": "catalog:",
+    "typescript": "catalog:",
     "vite": "catalog:",
-    "vite-plus": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:"
   },

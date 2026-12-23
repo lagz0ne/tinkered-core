@@ -1,8 +1,18 @@
 import { memory } from "@tinkered/core/testing";
-import { afterEach, expect, expectTypeOf, test } from "vite-plus/test";
+import { afterEach, expect, expectTypeOf, test } from "vitest";
 import { z } from "zod";
 
-import { batch, createScope, data, isError, operation, remoteData, rpc, transport } from "@/main";
+import {
+  batch,
+  capsule,
+  createScope,
+  data,
+  isError,
+  operation,
+  remoteData,
+  rpc,
+  transport,
+} from "@/main";
 import type { Observe, Scope } from "@/main";
 
 const { hook } = transport;
@@ -176,6 +186,73 @@ test("a write from a request session lands at the root, and no session keeps a c
   await session.close();
 
   expect(app.server.controller(tasks).of({ project: "p1", id: "a" }).get()?.title).toBe("renamed");
+});
+
+test("a server watcher that throws does not stop the signal of a keyed write", async () => {
+  const { server, client } = await boot();
+  const tab = await client();
+  const part = tab.resolve(board.tasks.where({ project: "p1" }));
+  closers.push(part.watch(() => undefined));
+  await until(() => part.get().length === 1);
+  const items = server.controller(tasks);
+  const boom = new Error("boom");
+  closers.push(
+    items.watch(() => {
+      throw boom;
+    }),
+  );
+
+  expect(() => items.set(task("p1", "c"))).toThrow(boom);
+  await until(() => part.get().length === 2);
+
+  expect(server.resolve(board.tasks).get()).toEqual([
+    task("p1", "a"),
+    task("p2", "b"),
+    task("p1", "c"),
+  ]);
+});
+
+test("a keyed write that a later hook refuses signals no client", async () => {
+  let asks = 0;
+  const count = operation({
+    label: "count",
+    input: hook.start,
+    run: (_, { input }) => void (asks += input.key === "tasks.ask" ? 1 : 0),
+  });
+  const refuser = capsule({
+    label: "refuser",
+    govern: { tasks },
+    hooks: {
+      write({ value, next }) {
+        if (value.some((t) => t.title === "bad")) throw new Error("refused");
+        next();
+      },
+    },
+  });
+  const server = await createScope({
+    capsules: [
+      board({ serve: true, onStart: [count] }),
+      refuser(),
+      memory.server({ services: [board] }),
+    ],
+  }).ready;
+  closers.push(() => server.close());
+  const tab = await createScope({
+    capsules: [memory.client({ peer: server }), board({ read: memory.client })],
+  }).ready;
+  closers.push(() => tab.close());
+  const part = tab.resolve(board.tasks.where({ project: "p1" }));
+  closers.push(part.watch(() => undefined));
+  const items = server.controller(tasks);
+  items.set(task("p1", "a"));
+  await until(() => part.get().length === 1);
+  const before = asks;
+
+  expect(() => items.set(task("p1", "b", "bad"))).toThrow("refused");
+  items.set(task("p2", "c"));
+  await new Promise((done) => setTimeout(done, 50));
+
+  expect([asks - before, server.resolve(board.tasks).get().length]).toEqual([0, 2]);
 });
 
 test("a client whose link drops asks again", async () => {
@@ -792,7 +869,7 @@ test("a plain address cannot hide a keyed ask on the same board", async () => {
   expect(failed).toMatchObject({ kind: "DuplicateAddress", payload: { address: "tasks.ask" } });
 });
 
-test("ten sets in a batch on the server give each client's part its members, in the messages ten plain sets take", async () => {
+test("ten sets in a batch and one setMany on the server send what ten plain sets send", async () => {
   const taken: Observe.Span[] = [];
   const asks: unknown[] = [];
   const guard = operation({
@@ -800,21 +877,19 @@ test("ten sets in a batch on the server give each client's part its members, in 
     input: hook.start,
     run: (_, { input }) => void (input.key === "tasks.ask" && asks.push(input.input)),
   });
-  const page = (label: string, held: boolean) =>
+  type Items = Scope.KeyedController<Task, { project: string; id: string }>;
+  const page = (label: string, write: (items: Items, rows: Task[]) => void) =>
     operation({
       label,
       input: z.array(Task),
       depends: { items: tasks.controller },
-      run: ({ items }, { input }) => {
-        const work = () => {
-          for (const row of input) items.set(row);
-        };
-        if (held) batch(work);
-        else work();
-      },
+      run: ({ items }, { input }) => write(items, input),
     });
   const rows = (prefix: string) =>
     Array.from({ length: 10 }, (_, at) => task(at % 2 ? "p2" : "p1", `${prefix}${at}`));
+  const each = (items: Items, page: Task[]) => {
+    for (const row of page) items.set(row);
+  };
   const server = await createScope({
     capsules: [board({ serve: true, onStart: [guard] }), memory.server({ services: [board] })],
   }).ready;
@@ -830,27 +905,32 @@ test("ten sets in a batch on the server give each client's part its members, in 
   const [a, b] = await Promise.all([client(), client()]);
   const p1 = watchPart(a, "p1");
   const p2 = watchPart(b, "p2");
+  watchPart(b, "p3");
   const ready = (n: number) => p1.read().length === n && p2.read().length === n;
   const count = () => ({
     signals: taken.filter((x) => x.name === "remoteData.receive").length,
     asks: asks.length,
   });
-  const pass = async (label: string, held: boolean, n: number) => {
+  const pass = async (label: string, n: number, write: (items: Items, page: Task[]) => void) => {
     const before = count();
-    server.run(page(label, held), { input: rows(label) });
+    server.run(page(label, write), { input: rows(label) });
     await until(() => ready(n));
     const after = count();
     return { signals: after.signals - before.signals, asks: after.asks - before.asks };
   };
   const status = (scope: Scope.Handle, project: string) =>
     scope.resolve(board.status(board.tasks.where({ project }))).get()?.status;
-  await until(() => status(a, "p1") === "ready" && status(b, "p2") === "ready");
+  await until(
+    () => status(a, "p1") === "ready" && status(b, "p2") === "ready" && status(b, "p3") === "ready",
+  );
 
-  const plain = await pass("plain", false, 5);
-  const held = await pass("held", true, 10);
+  const plain = await pass("plain", 5, each);
+  const held = await pass("held", 10, (items, page) => batch(() => each(items, page)));
+  const many = await pass("many", 15, (items, page) => items.setMany(page));
 
   expect(held).toEqual(plain);
+  expect(many).toEqual(plain);
   expect(plain).toEqual({ signals: 2, asks: 2 });
-  expect(all(a).map((t) => t.project)).toEqual(Array(10).fill("p1"));
-  expect(all(b).map((t) => t.project)).toEqual(Array(10).fill("p2"));
+  expect(all(a).map((t) => t.project)).toEqual(Array(15).fill("p1"));
+  expect(all(b).map((t) => t.project)).toEqual(Array(15).fill("p2"));
 });

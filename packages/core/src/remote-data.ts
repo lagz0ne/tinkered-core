@@ -1,5 +1,5 @@
 import { isError, raise } from "./errors";
-import { capsule, data, operation, parse, resource, tag } from "./index";
+import { batch, capsule, data, operation, parse, resource, tag } from "./index";
 import type { Capsule, Data, Observe, Operation, Scope, Tag } from "./index";
 import { keyText, matches, readTexts } from "./key-text";
 import { channel, rpc } from "./rpc";
@@ -110,8 +110,8 @@ type Keyed = Scope.KeyedController<unknown, Data.Key> & {
     keep: (key: Data.Key) => boolean,
     window?: Ask["window"],
   ): void;
-  adopt(value: readonly unknown[]): Data.Key | undefined;
-  step(value: readonly unknown[]): Data.Key | undefined;
+  adopt(value: readonly unknown[]): readonly Data.Key[] | undefined;
+  step(value: readonly unknown[]): readonly Data.Key[] | undefined;
 };
 
 /**
@@ -458,20 +458,21 @@ const steps = resource({
     };
 
     /**
-     * A set on a served keyed cell marks its member dirty for each reader that holds it: a
-     * lookup of matching slots. A change that is not one set (a preset, a whole list) marks every
-     * part of the key dirty.
+     * A write on a served keyed cell marks each member it changed dirty for each reader that
+     * holds it: a lookup of matching slots. A change that names no member (a preset, a whole
+     * list) marks every part of the key dirty.
      */
-    const changed = (own: Served, key: string, member: Data.Key | undefined) => {
-      const slots =
-        member === undefined
-          ? [...own.parts.keys()].filter((at) => at.startsWith(`${key}\u0000`))
-          : readTexts(name, member, own.parts, `${key}\u0000`);
-      const dirty: Ask | undefined =
-        member === undefined ? undefined : { read: "of", part: member };
-      for (const at of slots) {
-        const whole = own.parts.get(at);
-        if (whole) mark(own, at, dirty ?? whole);
+    const changed = (own: Served, key: string, members: readonly Data.Key[] | undefined) => {
+      const prefix = `${key}\u0000`;
+      if (!members) {
+        for (const [at, whole] of own.parts) if (at.startsWith(prefix)) mark(own, at, whole);
+        return;
+      }
+
+      for (const part of members) {
+        for (const at of readTexts(name, part, own.parts, prefix)) {
+          if (own.parts.has(at)) mark(own, at, { read: "of", part });
+        }
       }
     };
 
@@ -1176,23 +1177,25 @@ export function remoteData<const D extends Cells>(cells: D) {
   });
   /**
    * One write in a session: the session keeps it (ADR 0090), and its end replays it at the root.
-   * A keyed write replays as the one member it set or deleted, so a later commit keeps the
+   * A keyed write replays as the members it set or deleted, so a later commit keeps the
    * writes of others. False for a keyed write that is not one step: it goes to the root now.
    */
   const hold = (held: Held | null, served: Served, key: string, mine: Keyed, write: Write) => {
     if (!held || !served.loads[key]) return;
 
-    const member = mine.step(write.value as readonly unknown[]);
-    if (member === undefined) return;
+    const members = mine.step(write.value as readonly unknown[]);
+    if (!members) return;
     write.next();
-    const now = mine.of(member).get();
     const at = served.roots[key] as unknown as Keyed;
-    held.push(() => (now === undefined ? at.delete(member) : at.set(now)));
+    for (const member of members) {
+      const now = mine.of(member).get();
+      held.push(() => (now === undefined ? at.delete(member) : at.set(now)));
+    }
     return true;
   };
   const rooting = new Set<unknown>();
   /** One write to the served root controllers. A keyed one adopts the list (ADR 0138), then
-   * marks its member dirty for the readers that hold it. */
+   * marks its members dirty for the readers that hold them. */
   const root = (served: Served, key: string, value: unknown, s: Steps) => {
     if (!keyed.has(key)) {
       served.roots[key]!.set(value);
@@ -1202,7 +1205,7 @@ export function remoteData<const D extends Cells>(cells: D) {
 
     const list = value as readonly unknown[];
     const control = served.roots[key] as unknown as Keyed;
-    // With a load the store is the truth: a set marks its member dirty, and nothing is kept.
+    // With a load the store is the truth: a write marks its members dirty, and nothing is kept.
     if (served.loads[key]) return s.changed(served, key, control.step(list));
 
     s.changed(served, key, control.adopt(list));
@@ -1216,7 +1219,7 @@ export function remoteData<const D extends Cells>(cells: D) {
     input: z.object({
       key: z.string(),
       value: z.unknown(),
-      watchers: z.array(z.custom<Push>((v) => typeof v === "function")),
+      watchers: z.custom<readonly Push[]>(Array.isArray),
     }),
     depends: { protocol },
     run: ({ protocol }, { input, obs, log }) => {
@@ -1298,19 +1301,24 @@ export function remoteData<const D extends Cells>(cells: D) {
         // sessions never lose each other's writes. The outer call sends, from the writer's own
         // owner, so the send span is in the writer's trace.
         if (rooting.has(cell)) return next();
-        rooting.add(cell);
-        try {
-          root(served, key, value, load(own, meta).get()!);
-        } finally {
-          rooting.delete(cell);
-        }
-        if (keyed.has(key)) return void run(stamp, { input: { key } }, sending);
 
-        const watchers = [...(served.watchers.get(key)?.keys() ?? [])];
+        // In one round: this root's watchers hear the write after it is sent. So one that throws
+        // stops no send, and one that writes the cell again sends after this one.
+        batch(() => {
+          rooting.add(cell);
+          try {
+            root(served, key, value, load(own, meta).get()!);
+          } finally {
+            rooting.delete(cell);
+          }
+          if (keyed.has(key)) return void run(stamp, { input: { key } }, sending);
 
-        void run(publish, { input: { key, value, watchers } }, sending).catch((error) =>
-          log.error("remoteData send failed", { address: key, cause: String(error) }),
-        );
+          const watchers = [...(served.watchers.get(key)?.keys() ?? [])];
+
+          void run(publish, { input: { key, value, watchers } }, sending).catch((error) =>
+            log.error("remoteData send failed", { address: key, cause: String(error) }),
+          );
+        });
       },
     },
   });
